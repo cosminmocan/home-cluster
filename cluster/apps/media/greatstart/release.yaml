@@ -41,6 +41,9 @@ spec:
       backend:
         # RWO Longhorn volume: the old pod must release it before the new one starts.
         strategy: Recreate
+        annotations:
+          # Restart the backend when the secret changes.
+          secret.reloader.stakater.com/reload: greatstart-secrets
         containers:
           app:
             image:
@@ -53,6 +56,11 @@ spec:
               TZ: ${TIMEZONE}
               DATA_DIR: /app/data
               FRONTEND_ORIGIN: "https://greatstart.${SECRET_DOMAIN}"
+              GEMINI_API_KEY:
+                valueFrom:
+                  secretKeyRef:
+                    name: greatstart-secrets
+                    key: GEMINI_API_KEY
             probes:
               liveness: &backend-probe
                 enabled: true
