@@ -1,0 +1,111 @@
+---
+# Every 5 minutes: compare the digest Flux sees for `latest` (ImagePolicy
+# status) with the digest last rolled out (pod-template annotation). When they
+# differ, stamp the new digest on the pod template, which triggers a rollout;
+# pullPolicy Always then pulls the new build. No change => no restart.
+#
+# NOTE: shell variables below are written without braces on purpose — Flux
+# postBuild substitution would otherwise try to replace them.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: greatstart-updater
+  namespace: media
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: greatstart-updater
+  namespace: media
+rules:
+  - apiGroups: ["image.toolkit.fluxcd.io"]
+    resources: ["imagepolicies"]
+    resourceNames: ["greatstart-backend", "greatstart-frontend"]
+    verbs: ["get"]
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["greatstart-backend", "greatstart-frontend"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: greatstart-updater
+  namespace: media
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: greatstart-updater
+subjects:
+  - kind: ServiceAccount
+    name: greatstart-updater
+    namespace: media
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: greatstart-updater
+  namespace: media
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      ttlSecondsAfterFinished: 3600
+      template:
+        spec:
+          serviceAccountName: greatstart-updater
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: updater
+              image: alpine/k8s:1.36.5
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: ["ALL"]
+              env:
+                - name: HOME
+                  value: /tmp
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 48Mi
+                limits:
+                  memory: 128Mi
+              command:
+                - /bin/sh
+                - -c
+                - |
+                  set -eu
+                  KEY=greatstart.io/latest-digest
+                  for name in greatstart-backend greatstart-frontend; do
+                    want=$(kubectl get imagepolicy "$name" -o jsonpath='{.status.latestRef.digest}')
+                    if [ -z "$want" ]; then
+                      echo "$name: no digest reported by Flux yet, skipping"
+                      continue
+                    fi
+                    have=$(kubectl get deployment "$name" -o jsonpath='{.spec.template.metadata.annotations.greatstart\.io/latest-digest}')
+                    if [ "$want" = "$have" ]; then
+                      echo "$name: up to date ($want)"
+                      continue
+                    fi
+                    echo "$name: new build $want (was: $have), rolling out"
+                    kubectl patch deployment "$name" --type merge \
+                      -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"$KEY\":\"$want\"}}}}}"
+                  done
+          volumes:
+            - name: tmp
+              emptyDir: {}

@@ -1,0 +1,140 @@
+---
+# yaml-language-server: $schema=https://raw.githubusercontent.com/bjw-s/helm-charts/main/charts/other/app-template/schemas/helmrelease-helm-v2beta2.schema.json
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: greatstart
+  namespace: media
+spec:
+  interval: 15m
+  chart:
+    spec:
+      chart: app-template
+      version: 4.6.2
+      sourceRef:
+        kind: HelmRepository
+        name: chart-bjw
+        namespace: flux-system
+  maxHistory: 3
+  install:
+    remediation:
+      retries: 3
+  upgrade:
+    cleanupOnFail: true
+    remediation:
+      strategy: rollback
+      retries: 3
+  uninstall:
+    keepHistory: false
+  dependsOn:
+    - name: longhorn
+      namespace: longhorn-system
+  values:
+    # Private GHCR images (cosminmocan/greatStart). Both track the mutable
+    # `latest` tag; updater.yaml rolls the Deployments when its digest changes,
+    # and pullPolicy Always makes every new pod fetch the current build.
+    defaultPodOptions:
+      imagePullSecrets:
+        - name: ghcr-greatstart
+
+    controllers:
+      backend:
+        # RWO Longhorn volume: the old pod must release it before the new one starts.
+        strategy: Recreate
+        containers:
+          app:
+            image:
+              repository: ghcr.io/cosminmocan/greatstart/backend
+              tag: latest
+              pullPolicy: Always
+            # Image default adds --reload (dev mode); not wanted in-cluster.
+            command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]
+            env:
+              TZ: ${TIMEZONE}
+              DATA_DIR: /app/data
+              FRONTEND_ORIGIN: "https://greatstart.${SECRET_DOMAIN}"
+            probes:
+              liveness: &backend-probe
+                enabled: true
+                custom: true
+                spec:
+                  httpGet:
+                    path: /api/health
+                    port: &backend-port 8000
+                  periodSeconds: 20
+                  timeoutSeconds: 5
+                  failureThreshold: 5
+              readiness: *backend-probe
+            resources:
+              requests:
+                cpu: 20m
+                memory: 128Mi
+              limits:
+                memory: 512Mi
+
+      frontend:
+        containers:
+          app:
+            image:
+              repository: ghcr.io/cosminmocan/greatstart/frontend
+              tag: latest
+              pullPolicy: Always
+            env:
+              TZ: ${TIMEZONE}
+              # The image runs the Vite dev server, whose allowedHosts in
+              # vite.config.ts does not include this host.
+              __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: "greatstart.${SECRET_DOMAIN}"
+              # /api is routed to the backend by the Ingress; this covers the
+              # Vite dev proxy too.
+              VITE_BACKEND_PROXY_TARGET: "http://greatstart-backend:8000"
+            resources:
+              requests:
+                cpu: 20m
+                memory: 256Mi
+              limits:
+                memory: 768Mi
+
+    service:
+      backend:
+        controller: backend
+        ports:
+          http:
+            port: *backend-port
+      frontend:
+        controller: frontend
+        ports:
+          http:
+            port: 5173
+
+    ingress:
+      greatstart:
+        enabled: true
+        className: traefik
+        annotations:
+          external-dns.alpha.kubernetes.io/target: "${CLOUDFLARE_DDNS_RECORD}"
+          # Whole host (UI and /api) is gated by Authentik — the backend has no auth of its own.
+          traefik.ingress.kubernetes.io/router.middlewares: "networking-authentik-forwardauth@kubernetescrd"
+        hosts:
+          - host: &host "greatstart.${SECRET_DOMAIN}"
+            paths:
+              - path: /api
+                pathType: Prefix
+                service:
+                  identifier: backend
+                  port: http
+              - path: /
+                pathType: Prefix
+                service:
+                  identifier: frontend
+                  port: http
+        tls:
+          - hosts:
+              - *host
+
+    persistence:
+      data:
+        existingClaim: greatstart-data
+        advancedMounts:
+          backend:
+            app:
+              - path: /app/data

@@ -1,0 +1,58 @@
+---
+# Flux scans the private GHCR repos and records the current digest of the
+# `latest` tag in each ImagePolicy's status (.status.latestRef.digest).
+# Nothing is written back to git; updater.yaml reads the digest and rolls the
+# Deployments when it changes.
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImageRepository
+metadata:
+  name: greatstart-backend
+  namespace: media
+spec:
+  image: ghcr.io/cosminmocan/greatstart/backend
+  interval: 5m
+  secretRef:
+    name: ghcr-greatstart
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImageRepository
+metadata:
+  name: greatstart-frontend
+  namespace: media
+spec:
+  image: ghcr.io/cosminmocan/greatstart/frontend
+  interval: 5m
+  secretRef:
+    name: ghcr-greatstart
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImagePolicy
+metadata:
+  name: greatstart-backend
+  namespace: media
+spec:
+  imageRepositoryRef:
+    name: greatstart-backend
+  filterTags:
+    pattern: "^latest$"
+  policy:
+    alphabetical:
+      order: asc
+  digestReflectionPolicy: Always
+  interval: 5m
+---
+apiVersion: image.toolkit.fluxcd.io/v1
+kind: ImagePolicy
+metadata:
+  name: greatstart-frontend
+  namespace: media
+spec:
+  imageRepositoryRef:
+    name: greatstart-frontend
+  filterTags:
+    pattern: "^latest$"
+  policy:
+    alphabetical:
+      order: asc
+  digestReflectionPolicy: Always
+  interval: 5m
