@@ -81,9 +81,8 @@ spec:
               pullPolicy: Always
             env:
               TZ: ${TIMEZONE}
-              # The image runs the Vite dev server, whose allowedHosts in
-              # vite.config.ts does not include this host.
-              __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: "greatstart.${SECRET_DOMAIN}"
+              # Read by the vite.config.ts override below (see configMaps).
+              VITE_ALLOWED_HOSTS: "greatstart.${SECRET_DOMAIN}"
               # /api is routed to the backend by the Ingress; this covers the
               # Vite dev proxy too.
               VITE_BACKEND_PROXY_TARGET: "http://greatstart-backend:8000"
@@ -93,6 +92,38 @@ spec:
                 memory: 256Mi
               limits:
                 memory: 768Mi
+
+    # The image runs the Vite dev server, and the vite.config.ts baked into it
+    # only allows localhost/paseo hosts (403 for anything else; Vite 5 has no
+    # env override). This copy mirrors it but takes allowedHosts from
+    # VITE_ALLOWED_HOSTS. Remove once the app repo reads it from env or ships a
+    # production build.
+    configMaps:
+      vite-config:
+        data:
+          vite.config.ts: |
+            import { defineConfig } from "vite";
+            import react from "@vitejs/plugin-react";
+
+            const extraHosts = (process.env.VITE_ALLOWED_HOSTS || "")
+              .split(",")
+              .map((h) => h.trim())
+              .filter(Boolean);
+
+            export default defineConfig({
+              plugins: [react()],
+              server: {
+                host: "0.0.0.0",
+                port: 5173,
+                allowedHosts: [".localhost", ...extraHosts],
+                proxy: {
+                  "/api": {
+                    target: process.env.VITE_BACKEND_PROXY_TARGET || "http://backend:8000",
+                    changeOrigin: true,
+                  },
+                },
+              },
+            });
 
     service:
       backend:
@@ -138,3 +169,12 @@ spec:
           backend:
             app:
               - path: /app/data
+      vite-config:
+        type: configMap
+        identifier: vite-config
+        advancedMounts:
+          frontend:
+            app:
+              - path: /app/vite.config.ts
+                subPath: vite.config.ts
+                readOnly: true
