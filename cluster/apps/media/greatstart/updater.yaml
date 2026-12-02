@@ -67,7 +67,7 @@ spec:
               type: RuntimeDefault
           containers:
             - name: updater
-              image: alpine/k8s:1.36.5
+              image: alpine/k8s:1.37.1
               securityContext:
                 allowPrivilegeEscalation: false
                 readOnlyRootFilesystem: true
